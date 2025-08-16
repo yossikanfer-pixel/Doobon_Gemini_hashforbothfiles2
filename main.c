@@ -23,8 +23,9 @@ typedef int bool;
 
 // Maximum cell length for a single CSV cell
 #define MAX_CELL_LEN 32
-// Maximum key length for the hash table, based on two columns and a delimiter
-#define MAX_KEY_LEN (MAX_CELL_LEN * 2 + 1)
+// Maximum key length for the hash table key buffer.
+// Increased to reduce truncation/collision risk when concatenating many columns.
+#define MAX_KEY_LEN 8192
 
 // --- Hash Table Configuration ---
 // A prime number for hash table size is generally a good practice.
@@ -87,6 +88,19 @@ char* set_cell(CsvData* data, int row, const char* col, int value);
 void add_heap_allocated_cell(CsvData* data, char* new_cell_ptr);
 // NOTE: `fopen_s` is a safe, but non-standard MSVC function. Use `fopen` for portability.
 int write_csv_to_file(const char* filename, const CsvData* data, FILE* log_fp);
+
+// Portable safe string helpers (replacing non-standard *_s functions)
+void safe_str_append(char* dest, size_t dest_size, const char* src);
+void safe_str_copy(char* dest, size_t dest_size, const char* src);
+
+// Portable strdup replacement for strict C environments
+char* portable_strdup(const char* s) {
+    if (!s) return NULL;
+    size_t len = strlen(s) + 1;
+    char* p = (char*)malloc(len);
+    if (p) memcpy(p, s, len);
+    return p;
+}
 
 // --- OPTIMIZED Core Function Prototypes ---
 int load_csv_to_array_optimized(const char* filename, CsvData* data);
@@ -212,6 +226,25 @@ void add_heap_allocated_cell(CsvData* data, char* new_cell_ptr) {
     data->heap_allocated_cells[data->heap_cell_count++] = new_cell_ptr;
 }
 
+// Portable safe string helpers
+void safe_str_append(char* dest, size_t dest_size, const char* src) {
+    if (!dest || dest_size == 0 || !src) return;
+    size_t dest_len = strlen(dest);
+    if (dest_len >= dest_size - 1) return;
+    size_t available = dest_size - 1 - dest_len;
+    size_t src_len = strlen(src);
+    size_t copy_len = src_len < available ? src_len : available;
+    memcpy(dest + dest_len, src, copy_len);
+    dest[dest_len + copy_len] = '\0';
+}
+
+void safe_str_copy(char* dest, size_t dest_size, const char* src) {
+    if (!dest || dest_size == 0) return;
+    if (!src) { dest[0] = '\0'; return; }
+    strncpy(dest, src, dest_size - 1);
+    dest[dest_size - 1] = '\0';
+}
+
 // --- Corrected Core Functions ---
 
 // Safely gets an integer value from a specified cell.
@@ -232,7 +265,7 @@ char* set_cell_str(CsvData* data, int row, const char* col, const char* value) {
 
     // Allocate new memory for the string and copy the value.
     // NOTE: `_strdup` is a good, but non-standard choice here.
-    char* new_str = _strdup(value);
+    char* new_str = portable_strdup(value);
     if (!new_str) {
         fprintf(stderr, "Error: Failed to allocate memory for new cell string.\n");
         return NULL;
@@ -250,7 +283,7 @@ char* set_cell(CsvData* data, int row, const char* col, int value) {
     char temp_str[MAX_CELL_LEN];
     // NOTE: `_snprintf_s` is a safer version of `sprintf` and correctly
     // prevents buffer overflows. It's a good practice, but not standard C.
-    _snprintf_s(temp_str, sizeof(temp_str), _TRUNCATE, "%d", value);
+    snprintf(temp_str, sizeof(temp_str), "%d", value);
     return set_cell_str(data, row, col, temp_str);
 }
 
@@ -313,7 +346,8 @@ int load_csv_to_array_optimized(const char* filename, CsvData* data) {
     data->cols = 0;
 
     // NOTE: Use `fopen` for portability.
-    if (fopen_s(&fp, filename, "r") != 0) {
+    fp = fopen(filename, "r");
+    if (!fp) {
         printf("Error: Could not open %s\n", filename);
         return -1;
     }
@@ -424,11 +458,11 @@ char* create_row_key_on_stack(const CsvData* data, int row, int col_start, int c
     for (int i = col_start; i <= col_end; i++) {
         if (i < data->cols && data->cells[row][i]) {
             char* trimmed_cell = trim_whitespace(data->cells[row][i]);
-            // NOTE: `strncat_s` is a safer, but non-standard MSVC function.
-            // Standard C `strncat` requires careful usage to avoid buffer overflows.
-            strncat_s(buffer, buffer_size, trimmed_cell, _TRUNCATE);
+            // Append trimmed cell safely
+            safe_str_append(buffer, buffer_size, trimmed_cell);
         }
-        strncat_s(buffer, buffer_size, "|", _TRUNCATE); // Use a delimiter
+        // Append delimiter safely
+        safe_str_append(buffer, buffer_size, "|");
     }
     return buffer;
 }
@@ -624,7 +658,7 @@ void insert_row_to_hash_table(HashTable* table, const char* key, int row_index) 
     if (!current_node) return;
 
     // CRITICAL FIX: The key must be a copy of the string, not a pointer to a stack variable.
-    current_node->key = _strdup(key);
+    current_node->key = portable_strdup(key);
     if (!current_node->key) {
         free(current_node);
         return;
@@ -697,7 +731,9 @@ void process_rows(CsvData* data, CsvData* group1_data, const HashTable* group1_t
         int current_stack_value;
         // NOTE: A temporary buffer is used to get the column name from index,
         // which is a good practice to avoid stack corruption.
-        current_stack_value = get_cell_int(data, 0, excel_index_to_col(i, (char[MAX_CELL_LEN]){0}));
+        char col_name_temp[MAX_CELL_LEN] = {0};
+        excel_index_to_col(i, col_name_temp);
+        current_stack_value = get_cell_int(data, 0, col_name_temp);
         if (current_stack_value > max_stack_value) {
             max_stack_value = current_stack_value;
         }
@@ -769,9 +805,8 @@ void process_rows(CsvData* data, CsvData* group1_data, const HashTable* group1_t
                         has_non_empty_gb = true;
 
                         if (first_non_empty_gb_str[0] == '\0') {
-                            // NOTE: `strncpy_s` is used here. For portability, use `strncpy`
-                            // and ensure the destination buffer is null-terminated.
-                            strncpy_s(first_non_empty_gb_str, MAX_CELL_LEN, current_gb_str, _TRUNCATE);
+                            // Copy safely
+                            safe_str_copy(first_non_empty_gb_str, MAX_CELL_LEN, current_gb_str);
                         } else if (strcmp(first_non_empty_gb_str, current_gb_str) != 0) {
                             has_conflicting_non_empty_gb = true;
                             break;
@@ -844,7 +879,8 @@ void process_rows(CsvData* data, CsvData* group1_data, const HashTable* group1_t
 int write_csv_to_file(const char* filename, const CsvData* data, FILE* log_fp) {
     FILE* fp = NULL;
     // NOTE: Use `fopen` for portability.
-    if (fopen_s(&fp, filename, "w") != 0) {
+    fp = fopen(filename, "w");
+    if (!fp) {
         fprintf(log_fp, "Error: Could not open output file %s for writing.\n", filename);
         return -1;
     }
@@ -888,7 +924,8 @@ int main() {
     g_detailed_log = true;
 
     // NOTE: Use `fopen` for portability.
-    if (fopen_s(&log_fp, "c:\\appl\\doobon\\program_log.txt", "w") != 0) {
+    log_fp = fopen("c:\\appl\\doobon\\program_log.txt", "w");
+    if (!log_fp) {
         fprintf(stderr, "Error opening log file!\n");
         return 1;
     }
