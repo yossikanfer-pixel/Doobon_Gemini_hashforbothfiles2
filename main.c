@@ -72,7 +72,7 @@ typedef struct {
 int excel_col_to_index(const char* col);
 void excel_index_to_col(int index, char* col_name_buffer);
 int safe_get_int(const char* cell);
-char* trim_whitespace(const char* str);
+char* trim_whitespace(char* str);
 bool is_empty_or_whitespace(const char* s);
 void free_data(CsvData* data);
 
@@ -398,10 +398,10 @@ int load_csv_to_array_optimized(const char* filename, CsvData* data) {
                 data->cells = new_cells_array;
             }
 
-            // NOTE: The pre-allocation of 186 columns is a good guess based on the file format.
-            // This reduces the number of reallocations inside `split_csv_line_in_place`.
-            int allocated_cols = 186;
-            data->cells[data->rows] = (char**)malloc(allocated_cols * sizeof(char*));
+                // NOTE: The pre-allocation of 186 columns is a good guess based on the file format.
+    // This reduces the number of reallocations inside `split_csv_line_in_place`.
+    int allocated_cols = 186;
+    data->cells[data->rows] = (char**)calloc(allocated_cols, sizeof(char*));
             if (!data->cells[data->rows]) {
                 free_data(data);
                 if (g_detailed_log) fprintf(stderr, "Error: Memory allocation failed for row %d.\n", data->rows);
@@ -427,7 +427,7 @@ int load_csv_to_array_optimized(const char* filename, CsvData* data) {
 
 // Trims leading and trailing whitespace from a string, returning a pointer
 // to the start of the trimmed string within the original buffer.
-char* trim_whitespace(const char* str) {
+char* trim_whitespace(char* str) {
     if (!str) return NULL;
     char* start = (char*)str;
     while (*start && isspace((unsigned char)*start)) {
@@ -526,7 +526,6 @@ int get_next_group_id_and_update_stack(CsvData* data, FILE* log_fp) {
     int last_group_num_in_stack = 0;
     char col_name_buffer[MAX_CELL_LEN];
     char old_col_name_buffer[MAX_CELL_LEN];
-    int col_a_index;
     int last_val_col_a;
     int new_stack_col_index;
 
@@ -540,7 +539,7 @@ int get_next_group_id_and_update_stack(CsvData* data, FILE* log_fp) {
         }
     }
 
-    if (highest_stack_col_with_value != -1) {
+        if (highest_stack_col_with_value != -1) {
         next_group_num = last_group_num_in_stack + 1;
 
         new_stack_col_index = highest_stack_col_with_value + 1;
@@ -563,7 +562,6 @@ int get_next_group_id_and_update_stack(CsvData* data, FILE* log_fp) {
             }
         }
     } else {
-        col_a_index = excel_col_to_index("A");
         last_val_col_a = get_cell_int(data, 0, "A");
         next_group_num = last_val_col_a + 1;
 
@@ -571,7 +569,7 @@ int get_next_group_id_and_update_stack(CsvData* data, FILE* log_fp) {
 
         if (g_detailed_log) {
             fprintf(log_fp, " - Stack was empty. New group number %d generated from column A (value %d). Written to column C.\n",
-                                 next_group_num, last_val_col_a);
+                             next_group_num, last_val_col_a);
         }
     }
 
